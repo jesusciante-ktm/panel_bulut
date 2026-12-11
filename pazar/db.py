@@ -29,11 +29,21 @@ class _Satir(tuple):
 
 
 class _Imlec:
-    def __init__(self, bag):
-        self._c = bag.cursor()
+    def __init__(self, bulut):
+        self._k = bulut
+        self._c = bulut._b.cursor()
 
     def execute(self, sql, params=()):
-        self._c.execute(sql, tuple(params))
+        try:
+            self._c.execute(sql, tuple(params))
+        except ValueError as e:
+            if not self._k.kopmus_mu(e):
+                raise
+            self._k.yeniden_baglan()  # boşta kalan bağlantı kopmuş: yeniden bağlanıp bir kez daha dene
+            self._c = self._k._b.cursor()
+            self._c.execute(sql, tuple(params))
+        if not sql.lstrip().upper().startswith(("SELECT", "PRAGMA", "WITH")):
+            self._k._kirli = True
         return self
 
     @property
@@ -58,30 +68,61 @@ class _Imlec:
     def __iter__(self):
         return iter(self.fetchall())
 
+    def close(self):  # pandas sorgu sonunda çağırır
+        f = getattr(self._c, "close", None)
+        if callable(f):
+            try:
+                f()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def fetchmany(self, n=1):
+        return self.fetchall()[:n]
+
+    def __getattr__(self, ad):  # bilinmeyen istekleri asıl imlece ilet
+        return getattr(self._c, ad)
+
 
 class _Bulut:
     """sqlite3 bağlantısı gibi davranan Turso bağlantısı (with bloğu sonunda kaydeder)."""
     def __init__(self):
+        self._kirli = False  # kaydedilmemiş yazma var mı (varsa kopan bağlantı yeniden denenmez)
+        self.yeniden_baglan()
+
+    def yeniden_baglan(self):
         import libsql
         self._b = libsql.connect(os.environ["TURSO_DATABASE_URL"], auth_token=os.environ["TURSO_AUTH_TOKEN"])
 
+    def kopmus_mu(self, hata):
+        m = str(hata).lower()
+        return not self._kirli and ("connection closed" in m or "http error" in m or "stream" in m)
+
     def cursor(self):
-        return _Imlec(self._b)
+        return _Imlec(self)
 
     def execute(self, sql, params=()):
         return self.cursor().execute(sql, params)
 
     def executescript(self, sql):
-        self._b.executescript(sql)
+        try:
+            self._b.executescript(sql)
+        except ValueError as e:
+            if not self.kopmus_mu(e):
+                raise
+            self.yeniden_baglan()
+            self._b.executescript(sql)
+        self._kirli = True
 
     def __enter__(self):
         return self
 
     def __exit__(self, tip, deger, iz):
-        if tip is None:
-            self._b.commit()
-        else:
-            self._b.rollback()
+        if self._kirli:
+            if tip is None:
+                self._b.commit()
+            else:
+                self._b.rollback()
+        self._kirli = False
         return False
 
 

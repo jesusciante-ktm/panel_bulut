@@ -122,7 +122,14 @@ def tablo(sql, *args):
 # ------------------------------------------------------------------ yan menü
 rozet = ('<span class="rozet canli">● CANLI MOD</span>' if islemler.canli_mod()
          else '<span class="rozet test">● TEST MODU</span>')
-st.markdown(f'<div class="ust"><img src="/app/static/logo.png" alt="MEDIKALONE">{rozet}</div>',
+@st.cache_resource
+def _logo_veri():
+    """Logoyu sayfaya gömer; bulutta /app/static adresi açılmasa da görünür."""
+    import base64
+    return "data:image/png;base64," + base64.b64encode((KLASOR / "static" / "logo.png").read_bytes()).decode()
+
+
+st.markdown(f'<div class="ust"><img src="{_logo_veri()}" alt="MEDIKALONE">{rozet}</div>',
             unsafe_allow_html=True)
 from pazar import muhasebe, zamanli  # noqa: E402
 muhasebe.kur()
