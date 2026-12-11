@@ -200,6 +200,65 @@ else:
     sayfa = alt[0]
 
 
+# ------------------------------------------------------- yeni sipariş bildirimi
+@st.cache_resource
+def _bip_wav():
+    """Üç notalı kısa uyarı sesi (dosya yok, kodla üretilir)."""
+    import io
+    import math
+    import struct
+    import wave
+    hz, ses = 22050, []
+    for frekans, sure in ((880, 0.16), (1175, 0.16), (1568, 0.30)):
+        n = int(hz * sure)
+        ses += [int(9000 * min(1, i / 200, (n - i) / 400) * math.sin(2 * math.pi * frekans * i / hz))
+                for i in range(n)]
+        ses += [0] * int(hz * 0.03)
+    tampon = io.BytesIO()
+    with wave.open(tampon, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(hz)
+        w.writeframes(struct.pack(f"<{len(ses)}h", *ses))
+    return tampon.getvalue()
+
+
+@st.cache_resource
+def _son_okuma():
+    return {"t": 0.0}  # tüm oturumlar için ortak: pazaryerini en sık 50 sn'de bir yokla
+
+
+def _bildir(metin):
+    st.toast(metin, icon="🔔")
+    st.audio(_bip_wav(), format="audio/wav", autoplay=True)
+    st.markdown("<style>[data-testid='stAudio']{display:none}</style>", unsafe_allow_html=True)
+
+
+@st.fragment(run_every="60s")
+def _siparis_nobeti():
+    """Sayfa açıkken 60 sn'de bir yeni sipariş var mı bakar; varsa uyarı ve ses verir."""
+    import time
+    if ROL != "yonetici":
+        db.salt_okunur(True)  # izleyici yalnızca veritabanını izler, pazaryerini okuyup yazmaz
+    elif HAZIR and time.time() - _son_okuma()["t"] > 50:
+        _son_okuma()["t"] = time.time()
+        for p in HAZIR:
+            try:
+                zamanli._siparis_oku(p.kod, 2)  # salt okuma: stoğa dokunmaz
+            except Exception:
+                pass  # geçici bağlantı hatası bir sonraki turda tekrar denenir
+    n = int(tablo("SELECT COUNT(*) n FROM siparisler")["n"][0])
+    onceki = st.session_state.get("sip_say")
+    st.session_state["sip_say"] = n
+    if onceki is not None and n > onceki:
+        yeni = tablo(f"SELECT pazar, tutar FROM siparisler ORDER BY rowid DESC LIMIT {n - onceki}")
+        ozet = ", ".join(f"{AD.get(r.pazar, r.pazar)} {PTL(r.tutar)}" for r in yeni.itertuples())
+        _bildir(f"🛒 {n - onceki} yeni sipariş: {ozet}")
+
+
+_siparis_nobeti()
+
+
 # ----------------------------------------------------------------- sayfalar
 if sayfa == "Ana Sayfa":
     from datetime import date, timedelta
@@ -240,6 +299,9 @@ if sayfa == "Ana Sayfa":
 
 elif sayfa == "Siparişler":
     st.title("Siparişler")
+    st.caption("🔔 Bu sayfa açıkken yeni sipariş gelirse 60 saniye içinde uyarı ve ses gelir.")
+    if st.button("🔔 Bildirimi dene"):
+        _bildir("🛒 Deneme: yeni sipariş bildirimi böyle görünür.")
     gun = st.slider("Son kaç gün?", 1, 14, 7)
     if st.button("Siparişleri oku (stoğa dokunmaz)", type="primary", disabled=not HAZIR):
         for p in HAZIR:
