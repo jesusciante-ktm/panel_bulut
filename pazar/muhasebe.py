@@ -9,13 +9,20 @@ from .islemler import ana_sku
 IPTAL = ("cancelled", "canceled", "iptal", "returned", "iade", "unsupplied", "undelivered")
 
 
+_KURULDU = False  # tablolar süreç başına bir kez kurulur (her çağrıda buluta yazmayalım)
+
+
 def kur():
+    global _KURULDU
+    if _KURULDU:
+        return
     with db.baglan() as c:
         c.executescript("""
             CREATE TABLE IF NOT EXISTS maliyet(sku TEXT PRIMARY KEY, alis REAL DEFAULT 0, kdv REAL DEFAULT 20);
             CREATE TABLE IF NOT EXISTS gider(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, tarih TEXT, kalem TEXT, tutar REAL, aciklama TEXT);
         """)
+    _KURULDU = True
 
 
 def komisyon(kod):

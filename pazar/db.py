@@ -2,11 +2,24 @@
 import json
 import os
 import sqlite3
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
 DB_PATH = Path(__file__).resolve().parent.parent / "veri.db"
+
+_YER = threading.local()  # her oturumun (iş parçacığının) kendi yetkisi
+
+
+def salt_okunur(acik=True):
+    """True ise bu oturumda hiçbir yazma yapılamaz (yalnızca görüntüleme hesabı)."""
+    _YER.ro = bool(acik)
+
+
+def _yazma_engeli():
+    if getattr(_YER, "ro", False):
+        raise PermissionError("Bu hesap yalnızca görüntüleme yetkisine sahip, değişiklik yapamaz.")
 
 
 def bulut_mu():
@@ -72,6 +85,7 @@ class _Imlec:
             self._satirlar = self._c.fetchall()
             self._desc = self._c.description
         else:
+            _yazma_engeli()
             self._calistir(sql, params)
             self._satirlar, self._desc = [], getattr(self._c, "description", None)
             self._rc = getattr(self._c, "rowcount", -1)
@@ -136,6 +150,7 @@ class _Bulut:
         return self.cursor().execute(sql, params)
 
     def executescript(self, sql):
+        _yazma_engeli()
         try:
             self._b.executescript(sql)
         except ValueError as e:
@@ -165,10 +180,18 @@ def baglan():
         return _Bulut()
     c = sqlite3.connect(DB_PATH)
     c.row_factory = sqlite3.Row
+    if getattr(_YER, "ro", False):
+        c.execute("PRAGMA query_only=ON")  # yerel dosyada da yazmayı kapat
     return c
 
 
+_KURULDU = False  # tablolar süreç başına bir kez kurulur
+
+
 def kur():
+    global _KURULDU
+    if _KURULDU:
+        return
     with baglan() as c:
         c.executescript(
             """
@@ -197,6 +220,7 @@ def kur():
         if "pazar_sku" not in kolonlar:  # eski veritabanını güncelle
             c.execute("ALTER TABLE eslesme ADD COLUMN pazar_sku TEXT")
             c.execute("UPDATE eslesme SET pazar_sku = sku")
+    _KURULDU = True
 
 
 def simdi():

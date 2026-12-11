@@ -12,6 +12,7 @@ load_dotenv(KLASOR / ".env", override=True)
 from pazar import db, islemler  # noqa: E402
 from pazar.pazaryerleri import PazarHatasi, pazarlar  # noqa: E402
 
+db.salt_okunur(False)  # her çalıştırmada sıfırla; izleyici hesabı aşağıda yeniden kapatılır
 db.kur()
 st.set_page_config(page_title="MEDIKALONE Panel", page_icon=str(KLASOR / "static" / "favicon.png"),
                    layout="wide", initial_sidebar_state="collapsed")
@@ -86,7 +87,8 @@ def _giris():
     for parca in (os.getenv("PANEL_KULLANICILAR") or "").split(";"):
         if ":" in parca:
             ad, s = parca.split(":", 1)
-            if ad.strip() and s.strip():
+            # "yonetici" adı yalnızca PANEL_SIFRE'ye aittir; listedeki herkes yalnızca görüntüler
+            if ad.strip() and s.strip() and ad.strip().lower() != "yonetici":
                 kullanicilar[ad.strip().lower()] = s.strip()
     st.image(str(KLASOR / "static" / "logo.png"), width=260)
     st.subheader("Pazaryeri Paneli")
@@ -101,6 +103,7 @@ def _giris():
             if dogru and hmac.compare_digest(girilen.encode(), dogru.encode()):
                 st.session_state["giris_ok"] = True
                 st.session_state["kullanici"] = ad
+                st.session_state["rol"] = "yonetici" if ad == "yonetici" else "izleyici"
                 db.kayit_ekle("panel", "giriş", f"{ad} giriş yaptı ({ip})")
                 st.rerun()
             st.error("Kullanıcı adı veya şifre yanlış.")
@@ -108,6 +111,36 @@ def _giris():
 
 
 _giris()
+
+# Rol: bu bilgisayardan açan (yerel) ve "yonetici" hesabı her şeyi yapar; diğer hesaplar yalnızca görüntüler.
+_ip = getattr(st.context, "ip_address", None)
+ROL = st.session_state.get("rol") or ("yonetici" if _ip in (None, "127.0.0.1", "::1") else "izleyici")
+if ROL != "yonetici":
+    class _Okunur:
+        """st'nin kopyası: düğme, anahtar, sayı ve tablo düzenleme kutuları pasif görünür."""
+        _PASIF = {"button", "toggle", "checkbox", "number_input", "data_editor", "form_submit_button"}
+
+        def __init__(self, g):
+            self._g = g
+
+        def __getattr__(self, ad):
+            f = getattr(self._g, ad)
+            if ad in self._PASIF and callable(f):
+                def pasif(*a, **k):
+                    k["disabled"] = True
+                    return f(*a, **k)
+                return pasif
+            if ad == "columns":
+                return lambda *a, **k: [_Okunur(x) for x in f(*a, **k)]
+            return f
+
+        def __enter__(self):
+            return self._g.__enter__()
+
+        def __exit__(self, *a):
+            return self._g.__exit__(*a)
+
+    st = _Okunur(st)  # bu satırdan sonra sayfa kodundaki her st.* çağrısı salt okunur kopyadan geçer
 
 PAZARLAR = pazarlar()
 AD = {p.kod: p.ad for p in PAZARLAR}
@@ -133,6 +166,9 @@ st.markdown(f'<div class="ust"><img src="{_logo_veri()}" alt="MEDIKALONE">{rozet
             unsafe_allow_html=True)
 from pazar import muhasebe, zamanli  # noqa: E402
 muhasebe.kur()
+if ROL != "yonetici":
+    db.salt_okunur(True)  # bu noktadan sonra bu oturumda veritabanına yazılamaz
+    st.caption("👁 Görüntüleme hesabı: veriler görünür, değişiklik yapılamaz.")
 PTL = lambda x: f"{x:,.2f} ₺".replace(",", "X").replace(".", ",").replace("X", ".")  # noqa: E731
 # 6 ana başlık; birden fazla sayfası olanların altında küçük ikinci seçici çıkar.
 GRUPLAR = {
@@ -143,6 +179,13 @@ GRUPLAR = {
     "🔄 Gönderim": ["Senkronizasyon", "Fiyat Ayarları", "Zamanlı Görevler"],
     "⚙️ Ayarlar": ["Ayarlar", "Kayıtlar"],
 }
+if ROL != "yonetici":  # izleyiciye yalnızca görüntüleme sayfaları
+    GRUPLAR = {
+        "🏠 Ana Sayfa": ["Ana Sayfa"],
+        "📦 Siparişler": ["Siparişler"],
+        "🗂️ Ürünler": ["Ürünler ve Stok", "İlanlar"],
+        "📊 Muhasebe": ["Muhasebe"],
+    }
 ALT_AD = {"Ürünler ve Stok": "Stok ve fiyat", "Ürün Eşleştirme": "Eşleştirme", "İlanlar": "İlanlar",
           "N11 İlanları": "N11 ilanları", "Senkronizasyon": "Pazaryerine gönder",
           "Fiyat Ayarları": "Fiyat farkı", "Zamanlı Görevler": "Zamanlı görevler",
