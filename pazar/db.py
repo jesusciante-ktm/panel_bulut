@@ -1,7 +1,8 @@
-"""Veritabanı. TURSO_DATABASE_URL + TURSO_AUTH_TOKEN varsa bulutta (Turso), yoksa yerel veri.db (SQLite)."""
+﻿"""Veritabanı. TURSO_DATABASE_URL + TURSO_AUTH_TOKEN varsa bulutta (Turso), yoksa yerel veri.db (SQLite)."""
 import json
 import os
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -28,60 +29,91 @@ class _Satir(tuple):
         return list(self._adlar)
 
 
+_ONBELLEK = {}      # (sql, parametreler) -> (zaman, satırlar, sütun bilgisi); yazma olunca silinir
+_ONBELLEK_SN = 20   # saniye: aynı okuma sorgusu bu süre içinde buluta tekrar gitmez
+
+
 class _Imlec:
     def __init__(self, bulut):
         self._k = bulut
-        self._c = bulut._b.cursor()
+        self._c = None
+        self._satirlar = []
+        self._desc = None
+        self._i = 0
+        self._rc = -1
 
-    def execute(self, sql, params=()):
+    def _calistir(self, sql, params):
         try:
-            self._c.execute(sql, tuple(params))
+            self._c = self._k._b.cursor()
+            self._c.execute(sql, params)
         except ValueError as e:
             if not self._k.kopmus_mu(e):
                 raise
             self._k.yeniden_baglan()  # boşta kalan bağlantı kopmuş: yeniden bağlanıp bir kez daha dene
             self._c = self._k._b.cursor()
-            self._c.execute(sql, tuple(params))
-        if not sql.lstrip().upper().startswith(("SELECT", "PRAGMA", "WITH")):
+            self._c.execute(sql, params)
+
+    def execute(self, sql, params=()):
+        params = tuple(params)
+        okuma = sql.lstrip().upper().startswith(("SELECT", "WITH"))
+        self._i = 0
+        if okuma:
+            anahtar = (sql, params)
+            kayit = _ONBELLEK.get(anahtar)
+            if kayit and time.time() - kayit[0] < _ONBELLEK_SN:
+                self._satirlar, self._desc = kayit[1], kayit[2]
+                return self
+            self._calistir(sql, params)
+            self._satirlar = self._c.fetchall()
+            self._desc = self._c.description
+            _ONBELLEK[anahtar] = (time.time(), self._satirlar, self._desc)
+        elif sql.lstrip().upper().startswith("PRAGMA"):  # sadece bilgi okur: satırlar dönmeli, önbelleğe alınmaz
+            self._calistir(sql, params)
+            self._satirlar = self._c.fetchall()
+            self._desc = self._c.description
+        else:
+            self._calistir(sql, params)
+            self._satirlar, self._desc = [], getattr(self._c, "description", None)
+            self._rc = getattr(self._c, "rowcount", -1)
             self._k._kirli = True
+            _ONBELLEK.clear()
         return self
 
     @property
     def description(self):
-        return self._c.description
+        return self._desc
 
     @property
     def rowcount(self):
-        return getattr(self._c, "rowcount", -1)
+        return self._rc
 
     def _adlar(self):
-        return [d[0] for d in (self._c.description or [])]
+        return [d[0] for d in (self._desc or [])]
 
     def fetchone(self):
-        r = self._c.fetchone()
-        return None if r is None else _Satir(r, self._adlar())
+        if self._i >= len(self._satirlar):
+            return None
+        r = self._satirlar[self._i]
+        self._i += 1
+        return _Satir(r, self._adlar())
 
     def fetchall(self):
         a = self._adlar()
-        return [_Satir(r, a) for r in self._c.fetchall()]
+        r = self._satirlar[self._i:]
+        self._i = len(self._satirlar)
+        return [_Satir(x, a) for x in r]
+
+    def fetchmany(self, n=1):
+        a = self._adlar()
+        r = self._satirlar[self._i:self._i + n]
+        self._i += len(r)
+        return [_Satir(x, a) for x in r]
 
     def __iter__(self):
         return iter(self.fetchall())
 
     def close(self):  # pandas sorgu sonunda çağırır
-        f = getattr(self._c, "close", None)
-        if callable(f):
-            try:
-                f()
-            except Exception:  # noqa: BLE001
-                pass
-
-    def fetchmany(self, n=1):
-        return self.fetchall()[:n]
-
-    def __getattr__(self, ad):  # bilinmeyen istekleri asıl imlece ilet
-        return getattr(self._c, ad)
-
+        pass
 
 class _Bulut:
     """sqlite3 bağlantısı gibi davranan Turso bağlantısı (with bloğu sonunda kaydeder)."""
@@ -112,6 +144,7 @@ class _Bulut:
             self.yeniden_baglan()
             self._b.executescript(sql)
         self._kirli = True
+        _ONBELLEK.clear()
 
     def __enter__(self):
         return self
@@ -122,6 +155,7 @@ class _Bulut:
                 self._b.commit()
             else:
                 self._b.rollback()
+            _ONBELLEK.clear()
         self._kirli = False
         return False
 
